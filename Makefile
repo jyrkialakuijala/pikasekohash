@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Jyrki Alakuijala
 # SPDX-License-Identifier: MIT
-# PikasekoHash-256. Targets: all (default), test, test-python, bench, bench-portable, battery, fuzz, clean.
+# PikasekoHash-256. Targets: all (default), test, test-python, bench, bench-portable, battery, fuzz,
+# candidates (candidates/sponge16, x86-64 only), clean.
 #   make                     library, tests, tools: on x86-64 the AVX-512, AVX2 and AES-NI
 #                            code, on AArch64 the ARMv8 AES code, and the portable code
 #   make PORTABLE=1          portable code only (the default on other targets); the programs
@@ -134,7 +135,23 @@ fuzz: build/fuzz
 	mkdir -p build/fuzz-corpus
 	./build/fuzz -max_total_time=$(FUZZTIME) -max_len=5000 build/fuzz-corpus
 
+# Version 2 candidate: candidates/sponge16 (x86-64; the AVX-512 code is tested only on CPUs
+# with AVX512F, AVX512BW and VAES). Not part of the library and not built by CI.
+C16 = candidates/sponge16
+C16_DEPS = $(C16)/sponge16.h $(C16)/sponge16_consts.h build/mode
+build/sponge16_ref.o: $(C16)/sponge16_ref.c $(C16_DEPS) | build
+	$(CC) $(CFLAGS) -c $< -o $@
+build/sponge16_avx512.o: $(C16)/sponge16_avx512.c $(C16_DEPS) | build
+	$(CC) $(CFLAGS) $(ISA) -c $< -o $@
+build/sponge16_test: $(C16)/test.c $(C16)/test_digests.inc build/sponge16_ref.o build/sponge16_avx512.o
+	$(CC) $(CFLAGS) $< build/sponge16_ref.o build/sponge16_avx512.o $(LDFLAGS) -o $@
+build/sponge16_bench: $(C16)/bench.c build/sponge16_ref.o build/sponge16_avx512.o
+	$(CC) $(CFLAGS) $< build/sponge16_ref.o build/sponge16_avx512.o $(LDFLAGS) -o $@
+candidates: build/sponge16_test build/sponge16_bench
+	$(RUN) ./build/sponge16_test $(C16)/collisions/r10_*.txt
+	python3 $(C16)/gen_consts.py | diff - $(C16)/sponge16_consts.h && echo "sponge16_consts.h reproduced"
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-python bench bench-portable battery fuzz clean FORCE
+.PHONY: all test test-python bench bench-portable battery fuzz candidates clean FORCE

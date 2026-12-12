@@ -252,6 +252,10 @@ The full definition is in [SPEC.md](SPEC.md).
 * [analysis/reviews/](analysis/reviews/): five review reports on the design.
 * [analysis/challenges.md](analysis/challenges.md): cryptanalysis targets on
   reduced versions.
+* [candidates/sponge16/](candidates/sponge16/): an experimental version 2
+  candidate, a sponge on a bijective 8192-bit permutation, with its reviews in
+  [analysis/reviews/sponge16/](analysis/reviews/sponge16/). It is not part
+  of the library; 12 rounds of it are broken.
 * [SECURITY.md](SECURITY.md): reporting attacks and implementation issues.
 * [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and changing the
   function.

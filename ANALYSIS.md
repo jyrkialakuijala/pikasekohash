@@ -416,6 +416,14 @@ differential and no key-independent collision (measured).
    alternative, a permutation step, was measured 28% slower and lowers the
    truncated-model bounds (last step alone >= 20); with delayed products its
    absorption is not a bijection either, so it would need a redesign.
+   That redesign is explored in candidates/sponge16: a sponge (896-byte rate,
+   1024-bit capacity) on a bijective permutation of the 16 registers made of
+   AES-round Feistel pairs in a butterfly. Its reviews
+   (analysis/reviews/sponge16/) found practical collisions of the hash at 10
+   rounds and a probability-1 distinguisher of the permutation at 12 rounds,
+   so 12 rounds are broken; at least 16 rounds (19 GB/s), or a change to the
+   capacity placement or to the S-box-free key path, would be needed. Not a
+   planned change yet.
 3. (Done in version 1: the domain word, keys of any length, separate
    unkeyed functions.)
 4. (Done: streaming interface, init, update, final.)

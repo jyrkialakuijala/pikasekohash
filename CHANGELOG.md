@@ -3,6 +3,20 @@
 All notable changes to this project are listed here. Any version that
 changes the output of the function changes the test vectors.
 
+## Unreleased
+
+No change to the function or the library.
+
+* candidates/sponge16: an experimental version 2 candidate, a sponge on a
+  bijective 8192-bit permutation (AES-round Feistel pairs in a butterfly),
+  with a portable reference, an AVX-512 implementation, tests and
+  `make candidates`. Not built by CI.
+* analysis/reviews/sponge16: four reviews of its 12-round version
+  (differential, linear, structural, rebound): practical collisions at 10
+  rounds, three of which are in candidates/sponge16/collisions, and a
+  probability-1 distinguisher of the 12-round permutation.
+* ANALYSIS.md section 13, README: pointers to the candidate.
+
 ## 0.1.0 (version 1) - 2026-10-27
 
 New function version: the test vectors change. The step, the constants, the
