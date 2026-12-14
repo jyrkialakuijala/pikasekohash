@@ -421,8 +421,11 @@ differential and no key-independent collision (measured).
    AES-round Feistel pairs in a butterfly. Its reviews
    (analysis/reviews/sponge16/) found practical collisions of the hash at 10
    rounds and a probability-1 distinguisher of the permutation at 12 rounds,
-   so 12 rounds are broken; at least 16 rounds (19 GB/s), or a change to the
-   capacity placement or to the S-box-free key path, would be needed. Not a
+   so 12 rounds of that first round function are broken. The candidate's
+   round now puts an S-box on the key path (round B,
+   analysis/reviews/sponge16/round-b.md): at 16 rounds its longest
+   probability-1 property is 11 rounds, but its collision margin is still
+   3 to 6 rounds, set by the free message-side and digest-side rounds. Not a
    planned change yet.
 3. (Done in version 1: the domain word, keys of any length, separate
    unkeyed functions.)

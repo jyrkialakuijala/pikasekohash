@@ -2,16 +2,28 @@
 // SPDX-License-Identifier: MIT
 // sponge16, portable reference (byte-level AES; slow, not constant time).
 //
-// Permutation, round r = 0..rounds-1, stride S = 1 << (r & 3) (1, 2, 4, 8). For each pair
-// (i, j = i | S) with bit S clear in i:
-//   r_j = aesenc(r_j, rot(r_i) ^ [RC[r] if i == 0])   rot: blocks b <- b + 1 (even r), b + 2 (odd r)
-//   r_i = aesenc(r_i, r_j)                            the new r_j
-// aesenc(x, k) = MixColumns(SubBytes(ShiftRows(x))) ^ k on each 16-byte block, as VAESENC.
-// Each pair is a two-branch Feistel, so every round is a bijection.
+// Permutation ("round B"), round r = 0..rounds-1, stride S = 1 << (r & 3) (1, 2, 4, 8). For each
+// pair of registers whose indices differ only in bit S, with lo the one with bit S clear: the
+// giver g and the receiver h are g = lo, h = lo + S in rounds with (r >> 2) & 1 (rounds 4..7,
+// 12..15, ...), and g = lo + S, h = lo in the other rounds (0..3, 8..11, ...). With
+// A(x) = aesenc(x, 0) on each 16-byte block (ShiftRows, SubBytes, MixColumns):
+//   u = A(r_g), a = A(r_h)
+//   k = P_r(u) ^ [RC[r] for the pair holding r0]
+//   r_h = a ^ k
+//   r_g = u ^ r_h
+// P_r moves byte (block b, 4c + w) of its output from byte (block b + t, 4((c + w) & 3) + w) of
+// its input, t = 1 (even r) or 2 (odd r): a block rotation followed by ShiftRows inside each
+// block. So the copied key is the S-box output of r_g, rotated and with its columns turned into
+// diagonals of r_h's MixColumns. Each pair is invertible (u = r_g ^ r_h, then r_h and r_g), so
+// every round is a bijection.
+//
+// Round A, the first version of the candidate (kept for the 10-round collisions in collisions/,
+// sponge16_hash_round_a_ref): pair (i, j = i | S), r_j = aesenc(r_j, rot(r_i) ^ [RC[r] if i == 0]),
+// then r_i = aesenc(r_i, r_j), rot = block rotation by 1 (even r) or 2 (odd r).
 //
 // Sponge: rate r0..r13 (896 bytes), capacity r14, r15 (1024 bits). Initial value: the
 // sponge16_iv table, and word 7 of r15 xored with the domain word
-//   rounds << 56 | 896 << 32 | 1024 << 16 | 256.
+//   rounds << 56 | 1 << 48 | 896 << 32 | 1024 << 16 | 256      (round A: without 1 << 48).
 // Message: 896-byte blocks xored into the rate, each followed by the permutation; the last
 // block (0..895 bytes, always present) gets 0x01 after the message and 0x80 in byte 895.
 // Digest: bytes 0..31 of r0.
@@ -97,11 +109,39 @@ static Reg RotBlocks(const Reg* x, int by) {
   return y;
 }
 
-static Reg Key(const Reg* xi, int r, int first) {
+static void AddRc(Reg* k, int r) {
+  for (int i = 0; i < 64; i++) k->b[i] ^= (uint8_t)(sponge16_rc[r][i >> 3] >> (8 * (i & 7)));
+}
+
+// Round A key: rot(r_i) [^ RC].
+static Reg KeyA(const Reg* xi, int r, int first) {
   Reg k = RotBlocks(xi, (r & 1) ? 2 : 1);
-  if (first)
-    for (int i = 0; i < 64; i++) k.b[i] ^= (uint8_t)(sponge16_rc[r][i >> 3] >> (8 * (i & 7)));
+  if (first) AddRc(&k, r);
   return k;
+}
+
+// Round B key: P_r(u) [^ RC].
+static Reg KeyB(const Reg* u, int r, int first) {
+  const int t = (r & 1) ? 2 : 1;
+  Reg k;
+  for (int blk = 0; blk < 4; blk++)
+    for (int c = 0; c < 4; c++)
+      for (int w = 0; w < 4; w++) k.b[16 * blk + 4 * c + w] = u->b[16 * ((blk + t) & 3) + 4 * ((c + w) & 3) + w];
+  if (first) AddRc(&k, r);
+  return k;
+}
+
+static Reg A(const Reg* x) {
+  static const Reg zero;
+  return AesEnc(*x, &zero);
+}
+
+// Giver and receiver of pair q in round r (round B).
+static void Roles(int r, int q, int* g, int* h) {
+  const int S = 1 << (r & 3), lo = ((q & ~(S - 1)) << 1) | (q & (S - 1));
+  const int swap = !((r >> 2) & 1);
+  *g = swap ? lo | S : lo;
+  *h = swap ? lo : lo | S;
 }
 
 static void Load(Reg s[16], uint64_t st[16][8]) {
@@ -118,11 +158,25 @@ static void Store(uint64_t st[16][8], const Reg s[16]) {
 }
 
 static void Permute(Reg s[16], int rounds) {
+  for (int r = 0; r < rounds; r++)
+    for (int q = 0; q < 8; q++) {
+      int g, h;
+      Roles(r, q, &g, &h);
+      const Reg u = A(&s[g]), a = A(&s[h]);
+      const Reg k = KeyB(&u, r, q == 0);
+      for (int b = 0; b < 64; b++) {
+        s[h].b[b] = (uint8_t)(a.b[b] ^ k.b[b]);
+        s[g].b[b] = (uint8_t)(u.b[b] ^ s[h].b[b]);
+      }
+    }
+}
+
+static void PermuteA(Reg s[16], int rounds) {
   for (int r = 0; r < rounds; r++) {
     const int S = 1 << (r & 3);
     for (int q = 0; q < 8; q++) {
       const int i = ((q & ~(S - 1)) << 1) | (q & (S - 1)), j = i | S;
-      const Reg k = Key(&s[i], r, q == 0);
+      const Reg k = KeyA(&s[i], r, q == 0);
       s[j] = AesEnc(s[j], &k);
       s[i] = AesEnc(s[i], &s[j]);
     }
@@ -139,25 +193,25 @@ void sponge16_permute_ref(uint64_t state[16][8], int rounds) {
 void sponge16_invert_ref(uint64_t state[16][8], int rounds) {
   Reg s[16];
   Load(s, state);
-  for (int r = rounds - 1; r >= 0; r--) {
-    const int S = 1 << (r & 3);
+  for (int r = rounds - 1; r >= 0; r--)
     for (int q = 0; q < 8; q++) {
-      const int i = ((q & ~(S - 1)) << 1) | (q & (S - 1)), j = i | S;
-      for (int b = 0; b < 64; b++) s[i].b[b] ^= s[j].b[b];
-      s[i] = AesEncInv(s[i]);
-      const Reg k = Key(&s[i], r, q == 0);
-      for (int b = 0; b < 64; b++) s[j].b[b] ^= k.b[b];
-      s[j] = AesEncInv(s[j]);
+      int g, h;
+      Roles(r, q, &g, &h);
+      Reg u;
+      for (int b = 0; b < 64; b++) u.b[b] = (uint8_t)(s[g].b[b] ^ s[h].b[b]);
+      const Reg k = KeyB(&u, r, q == 0);
+      for (int b = 0; b < 64; b++) s[h].b[b] ^= k.b[b];
+      s[h] = AesEncInv(s[h]);
+      s[g] = AesEncInv(u);
     }
-  }
   Store(state, s);
 }
 
-void sponge16_hash_ref(const void* msg, size_t len, int rounds, uint8_t digest[32]) {
+static void Hash(const void* msg, size_t len, int rounds, int round_a, uint8_t digest[32]) {
   const uint8_t* m = (const uint8_t*)msg;
   uint64_t st[16][8];
   memcpy(st, sponge16_iv, sizeof(st));
-  st[15][7] ^= (uint64_t)rounds << 56 | (uint64_t)896 << 32 | 1024u << 16 | 256u;
+  st[15][7] ^= (uint64_t)rounds << 56 | (uint64_t)(round_a ? 0 : 1) << 48 | (uint64_t)896 << 32 | 1024u << 16 | 256u;
   Reg s[16];
   Load(s, st);
   for (;;) {
@@ -167,10 +221,21 @@ void sponge16_hash_ref(const void* msg, size_t len, int rounds, uint8_t digest[3
       s[len >> 6].b[len & 63] ^= 0x01;
       s[13].b[63] ^= 0x80;
     }
-    Permute(s, rounds);
+    if (round_a)
+      PermuteA(s, rounds);
+    else
+      Permute(s, rounds);
     if (len < 896) break;
     len -= 896;
     m += 896;
   }
   memcpy(digest, s[0].b, 32);
+}
+
+void sponge16_hash_ref(const void* msg, size_t len, int rounds, uint8_t digest[32]) {
+  Hash(msg, len, rounds, 0, digest);
+}
+
+void sponge16_hash_round_a_ref(const void* msg, size_t len, int rounds, uint8_t digest[32]) {
+  Hash(msg, len, rounds, 1, digest);
 }

@@ -16,6 +16,16 @@ No change to the function or the library.
   rounds, three of which are in candidates/sponge16/collisions, and a
   probability-1 distinguisher of the 12-round permutation.
 * ANALYSIS.md section 13, README: pointers to the candidate.
+* candidates/sponge16, round B: the permutation's key copy is now the
+  S-box output of the giving register, rotated and ShiftRows-shuffled (one
+  VPERMB per pair), and the giving register alternates by 4-round block. The
+  AVX-512 code needs AVX512VBMI. The domain word gains `1 << 48`, so the
+  digests change. Round A stays in the reference as
+  `sponge16_hash_round_a_ref`, and its 10-round collisions are still checked.
+* analysis/reviews/sponge16/round-b.md: round A at 16 rounds, the S-boxed key
+  variants, and round B (11-round permutation property instead of 13;
+  cheapest one-round cancellation steps 2^56 / 2^88 instead of 2^32 / 2^40;
+  collision margin in rounds unchanged at 3 to 6).
 
 ## 0.1.0 (version 1) - 2026-10-27
 

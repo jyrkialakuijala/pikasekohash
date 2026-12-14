@@ -3,8 +3,8 @@
 // sponge16 tests: inverse round trip, AVX-512 against the portable reference (permutation and
 // hash at every length 0..2*896+65 and some long ones), padding distinctness, and digests of
 // fixed inputs (they guard against accidental changes; they are not frozen test vectors).
-// Arguments: collision files (collisions/r10_*.txt), checked to collide at 10 rounds and not
-// at 12.
+// Arguments: collision files (collisions/r10_*.txt) of round A, the first version of the
+// candidate, checked to collide at 10 rounds of round A and not at 12 (nor under round B).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +35,7 @@ static int HasAvx512(void) {
 #if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
   __builtin_cpu_init();
   return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
-         __builtin_cpu_supports("vaes");
+         __builtin_cpu_supports("avx512vbmi") && __builtin_cpu_supports("vaes");
 #else
   return 0;
 #endif
@@ -68,12 +68,15 @@ static void CheckCollision(const char* path) {
   CHECK(k == 2 && n[0] > 0 && n[0] == n[1] && memcmp(m[0], m[1], (size_t)n[0]) != 0, "%s: two different messages", path);
   if (k != 2 || n[0] <= 0) return;
   uint8_t a[32], b[32];
+  sponge16_hash_round_a_ref(m[0], (size_t)n[0], 10, a);
+  sponge16_hash_round_a_ref(m[1], (size_t)n[1], 10, b);
+  CHECK(memcmp(a, b, 32) == 0, "%s: no collision at 10 rounds of round A", path);
+  sponge16_hash_round_a_ref(m[0], (size_t)n[0], 12, a);
+  sponge16_hash_round_a_ref(m[1], (size_t)n[1], 12, b);
+  CHECK(memcmp(a, b, 32) != 0, "%s: collision at 12 rounds of round A", path);
   sponge16_hash_ref(m[0], (size_t)n[0], 10, a);
   sponge16_hash_ref(m[1], (size_t)n[1], 10, b);
-  CHECK(memcmp(a, b, 32) == 0, "%s: no collision at 10 rounds", path);
-  sponge16_hash_ref(m[0], (size_t)n[0], 12, a);
-  sponge16_hash_ref(m[1], (size_t)n[1], 12, b);
-  CHECK(memcmp(a, b, 32) != 0, "%s: collision at 12 rounds", path);
+  CHECK(memcmp(a, b, 32) != 0, "%s: collision at 10 rounds of round B", path);
 }
 
 int main(int argc, char** argv) {
@@ -150,7 +153,7 @@ int main(int argc, char** argv) {
   }
 
   for (int i = 1; i < argc; i++) CheckCollision(argv[i]);
-  if (argc > 1) printf("%d collision files: equal digests at 10 rounds, different at 12\n", argc - 1);
+  if (argc > 1) printf("%d round-A collision files: equal digests at 10 rounds of round A, different at 12 and under round B\n", argc - 1);
 
   free(msg);
   printf("%s (AVX-512 %s)\n", failures ? "FAILED" : "PASS", avx ? "tested" : "not available, skipped");

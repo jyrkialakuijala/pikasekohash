@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Jyrki Alakuijala
 // SPDX-License-Identifier: MIT
-// sponge16, AVX-512 implementation (AVX512F, AVX512BW, VAES). The construction is described
-// in sponge16_ref.c. The 16 registers stay in zmm registers: the loop body is four rounds
-// (strides 1, 2, 4, 8) with the pairs written out, and the permutation has one call site.
-// No branch or memory access depends on the message bytes.
+// sponge16, AVX-512 implementation (AVX512F, AVX512BW, AVX512VBMI, VAES). The construction
+// (round B) is described in sponge16_ref.c. The 16 registers stay in zmm registers: the loop
+// body is four rounds (strides 1, 2, 4, 8) with the pairs written out, in one of two forms
+// (the low or the high register of each pair gives the key), and the permutation has one
+// call site. No branch or memory access depends on the message bytes.
 #include <immintrin.h>
 #include <string.h>
 
@@ -15,44 +16,69 @@ typedef __m512i V;
 
 INL V Ld(const uint64_t* p) { return _mm512_load_si512((const void*)p); }
 
-// Pair (i, j) of a round; rot1 on even rounds, rot2 on odd rounds.
-#define PAIR(i, j, ROT)                              \
-  do {                                                \
-    s##j = _mm512_aesenc_epi128(s##j, ROT(s##i));     \
-    s##i = _mm512_aesenc_epi128(s##i, s##j);          \
-  } while (0)
-// The pair holding r0 also gets the round constant.
-#define PAIR0(j, ROT, rc)                                              \
-  do {                                                                 \
-    s##j = _mm512_aesenc_epi128(s##j, _mm512_xor_si512(ROT(s0), rc)); \
-    s0 = _mm512_aesenc_epi128(s0, s##j);                               \
-  } while (0)
-#define ROT1(x) _mm512_shuffle_i64x2((x), (x), 0x39)
-#define ROT2(x) _mm512_shuffle_i64x2((x), (x), 0x4E)
+// Key shuffle P_r: block rotation by t = 1 (even r) or 2 (odd r), then ShiftRows in each block.
+// Output byte 16b + 4c + w comes from input byte 16((b + t) & 3) + 4((c + w) & 3) + w.
+static const _Alignas(64) uint8_t kKeyIdx[2][64] = {
+    {16, 21, 26, 31, 20, 25, 30, 19, 24, 29, 18, 23, 28, 17, 22, 27,
+     32, 37, 42, 47, 36, 41, 46, 35, 40, 45, 34, 39, 44, 33, 38, 43,
+     48, 53, 58, 63, 52, 57, 62, 51, 56, 61, 50, 55, 60, 49, 54, 59,
+     0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11},
+    {32, 37, 42, 47, 36, 41, 46, 35, 40, 45, 34, 39, 44, 33, 38, 43,
+     48, 53, 58, 63, 52, 57, 62, 51, 56, 61, 50, 55, 60, 49, 54, 59,
+     0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11,
+     16, 21, 26, 31, 20, 25, 30, 19, 24, 29, 18, 23, 28, 17, 22, 27}};
 
-#define FOUR_ROUNDS(rc)                                                         \
-  do {                                                                          \
-    PAIR0(1, ROT1, Ld((rc)[0])); PAIR(2, 3, ROT1); PAIR(4, 5, ROT1);            \
-    PAIR(6, 7, ROT1); PAIR(8, 9, ROT1); PAIR(10, 11, ROT1);                     \
-    PAIR(12, 13, ROT1); PAIR(14, 15, ROT1);                                     \
-    PAIR0(2, ROT2, Ld((rc)[1])); PAIR(1, 3, ROT2); PAIR(4, 6, ROT2);            \
-    PAIR(5, 7, ROT2); PAIR(8, 10, ROT2); PAIR(9, 11, ROT2);                     \
-    PAIR(12, 14, ROT2); PAIR(13, 15, ROT2);                                     \
-    PAIR0(4, ROT1, Ld((rc)[2])); PAIR(1, 5, ROT1); PAIR(2, 6, ROT1);            \
-    PAIR(3, 7, ROT1); PAIR(8, 12, ROT1); PAIR(9, 13, ROT1);                     \
-    PAIR(10, 14, ROT1); PAIR(11, 15, ROT1);                                     \
-    PAIR0(8, ROT2, Ld((rc)[3])); PAIR(1, 9, ROT2); PAIR(2, 10, ROT2);           \
-    PAIR(3, 11, ROT2); PAIR(4, 12, ROT2); PAIR(5, 13, ROT2);                    \
-    PAIR(6, 14, ROT2); PAIR(7, 15, ROT2);                                       \
+// Pair with giver g and receiver h: u = A(r_g), a = A(r_h), k = P(u) ^ c, r_h = a ^ k,
+// r_g = u ^ a ^ k (one ternary-logic xor). c is zero except for the pair holding r0.
+#define PAIRC(g, h, P, c)                                                     \
+  do {                                                                        \
+    const V u_ = _mm512_aesenc_epi128(s##g, z_);                              \
+    const V a_ = _mm512_aesenc_epi128(s##h, z_);                              \
+    const V k_ = _mm512_xor_si512(_mm512_permutexvar_epi8((P), u_), (c));     \
+    s##h = _mm512_xor_si512(a_, k_);                                          \
+    s##g = _mm512_ternarylogic_epi64(u_, a_, k_, 0x96);                       \
+  } while (0)
+#define PAIRN(g, h, P)                                                        \
+  do {                                                                        \
+    const V u_ = _mm512_aesenc_epi128(s##g, z_);                              \
+    const V a_ = _mm512_aesenc_epi128(s##h, z_);                              \
+    const V k_ = _mm512_permutexvar_epi8((P), u_);                            \
+    s##h = _mm512_xor_si512(a_, k_);                                          \
+    s##g = _mm512_ternarylogic_epi64(u_, a_, k_, 0x96);                       \
+  } while (0)
+// Low register gives (rounds 4..7, 12..15, ...) or high register gives (rounds 0..3, 8..11, ...).
+#define LO(i, j, P) PAIRN(i, j, P)
+#define LO0(j, P, c) PAIRC(0, j, P, c)
+#define HI(i, j, P) PAIRN(j, i, P)
+#define HI0(j, P, c) PAIRC(j, 0, P, c)
+
+#define FOUR_ROUNDS(rc, X, X0)                                                \
+  do {                                                                        \
+    X0(1, p0_, Ld((rc)[0])); X(2, 3, p0_); X(4, 5, p0_); X(6, 7, p0_);         \
+    X(8, 9, p0_); X(10, 11, p0_); X(12, 13, p0_); X(14, 15, p0_);              \
+    X0(2, p1_, Ld((rc)[1])); X(1, 3, p1_); X(4, 6, p1_); X(5, 7, p1_);         \
+    X(8, 10, p1_); X(9, 11, p1_); X(12, 14, p1_); X(13, 15, p1_);              \
+    X0(4, p0_, Ld((rc)[2])); X(1, 5, p0_); X(2, 6, p0_); X(3, 7, p0_);         \
+    X(8, 12, p0_); X(9, 13, p0_); X(10, 14, p0_); X(11, 15, p0_);              \
+    X0(8, p1_, Ld((rc)[3])); X(1, 9, p1_); X(2, 10, p1_); X(3, 11, p1_);       \
+    X(4, 12, p1_); X(5, 13, p1_); X(6, 14, p1_); X(7, 15, p1_);                \
   } while (0)
 
 #define LOAD_STATE(src)                                                        \
   V s0 = (src)[0], s1 = (src)[1], s2 = (src)[2], s3 = (src)[3], s4 = (src)[4],  \
     s5 = (src)[5], s6 = (src)[6], s7 = (src)[7], s8 = (src)[8], s9 = (src)[9],  \
     s10 = (src)[10], s11 = (src)[11], s12 = (src)[12], s13 = (src)[13],         \
-    s14 = (src)[14], s15 = (src)[15]
-#define PERMUTE(rounds)                                                   \
-  for (int b_ = 0; b_ < (rounds); b_ += 4) FOUR_ROUNDS(sponge16_rc + b_)
+    s14 = (src)[14], s15 = (src)[15];                                           \
+  const V z_ = _mm512_setzero_si512();                                          \
+  const V p0_ = _mm512_load_si512((const void*)kKeyIdx[0]);                    \
+  const V p1_ = _mm512_load_si512((const void*)kKeyIdx[1])
+#define PERMUTE(rounds)                                                       \
+  for (int b_ = 0; b_ < (rounds); b_ += 4) {                                  \
+    if ((b_ >> 2) & 1)                                                        \
+      FOUR_ROUNDS(sponge16_rc + b_, LO, LO0);                                 \
+    else                                                                      \
+      FOUR_ROUNDS(sponge16_rc + b_, HI, HI0);                                 \
+  }
 
 void sponge16_permute_avx512(uint64_t state[16][8], int rounds) {
   V in[16];
@@ -82,7 +108,8 @@ void sponge16_hash_avx512(const void* msg, size_t len, int rounds, uint8_t diges
   V iv[16];
   for (int k = 0; k < 16; k++) iv[k] = Ld(sponge16_iv[k]);
   iv[15] = _mm512_xor_si512(
-      iv[15], _mm512_set_epi64((long long)((uint64_t)rounds << 56 | (uint64_t)896 << 32 | 1024u << 16 | 256u),
+      iv[15], _mm512_set_epi64((long long)((uint64_t)rounds << 56 | (uint64_t)1 << 48 | (uint64_t)896 << 32 |
+                                           1024u << 16 | 256u),
                                0, 0, 0, 0, 0, 0, 0));
   LOAD_STATE(iv);
   for (;;) {

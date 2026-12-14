@@ -255,7 +255,8 @@ The full definition is in [SPEC.md](SPEC.md).
 * [candidates/sponge16/](candidates/sponge16/): an experimental version 2
   candidate, a sponge on a bijective 8192-bit permutation, with its reviews in
   [analysis/reviews/sponge16/](analysis/reviews/sponge16/). It is not part
-  of the library; 12 rounds of it are broken.
+  of the library; 12 rounds of its first round function are broken, and its
+  current round is analysed at 16 rounds.
 * [SECURITY.md](SECURITY.md): reporting attacks and implementation issues.
 * [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and changing the
   function.

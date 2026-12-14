@@ -136,13 +136,13 @@ fuzz: build/fuzz
 	./build/fuzz -max_total_time=$(FUZZTIME) -max_len=5000 build/fuzz-corpus
 
 # Version 2 candidate: candidates/sponge16 (x86-64; the AVX-512 code is tested only on CPUs
-# with AVX512F, AVX512BW and VAES). Not part of the library and not built by CI.
+# with AVX512F, AVX512BW, AVX512VBMI and VAES). Not part of the library and not built by CI.
 C16 = candidates/sponge16
 C16_DEPS = $(C16)/sponge16.h $(C16)/sponge16_consts.h build/mode
 build/sponge16_ref.o: $(C16)/sponge16_ref.c $(C16_DEPS) | build
 	$(CC) $(CFLAGS) -c $< -o $@
 build/sponge16_avx512.o: $(C16)/sponge16_avx512.c $(C16_DEPS) | build
-	$(CC) $(CFLAGS) $(ISA) -c $< -o $@
+	$(CC) $(CFLAGS) $(ISA) -mavx512vbmi -c $< -o $@
 build/sponge16_test: $(C16)/test.c $(C16)/test_digests.inc build/sponge16_ref.o build/sponge16_avx512.o
 	$(CC) $(CFLAGS) $< build/sponge16_ref.o build/sponge16_avx512.o $(LDFLAGS) -o $@
 build/sponge16_bench: $(C16)/bench.c build/sponge16_ref.o build/sponge16_avx512.o
